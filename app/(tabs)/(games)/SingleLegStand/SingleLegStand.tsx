@@ -427,13 +427,22 @@ export default function SingleLegStand() {
                     const acc = empaticaResult.accelerometerStd[i];
                     const intensity = empaticaResult.activityIntensity[i];
                     const pos = empaticaResult.bodyPosition[i];
+                    // return (
+                    //   <View key={i} style={{ flexDirection: 'row', paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: '#F3F4F6' }}>
+                    //     <Text style={[styles.gyroAxisValue, { flex: 1.2, fontSize: 11 }]}>{pr.datetime.slice(11, 16)}Z</Text>
+                    //     <Text style={[styles.gyroAxisValue, { flex: 1, textAlign: 'center', fontSize: 11 }]}>{`${pr.value} bpm`}</Text>
+                    //     <Text style={[styles.gyroAxisValue, { flex: 1, textAlign: 'center', fontSize: 11 }]}>{acc ? acc.value.toFixed(3) : '—'}</Text>
+                    //     <Text style={[styles.gyroAxisValue, { flex: 1, textAlign: 'center', fontSize: 11 }]}>{intensity ? intensity.value.toFixed(2) : '—'}</Text>
+                    //     <Text style={[styles.gyroAxisValue, { flex: 1, textAlign: 'right', fontSize: 11 }]}>{pos ? pos.value.toFixed(0) : '—'}</Text>
+                    //   </View>
+                    // );
                     return (
                       <View key={i} style={{ flexDirection: 'row', paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: '#F3F4F6' }}>
                         <Text style={[styles.gyroAxisValue, { flex: 1.2, fontSize: 11 }]}>{pr.datetime.slice(11, 16)}Z</Text>
                         <Text style={[styles.gyroAxisValue, { flex: 1, textAlign: 'center', fontSize: 11 }]}>{`${pr.value} bpm`}</Text>
-                        <Text style={[styles.gyroAxisValue, { flex: 1, textAlign: 'center', fontSize: 11 }]}>{acc ? acc.value.toFixed(3) : '—'}</Text>
-                        <Text style={[styles.gyroAxisValue, { flex: 1, textAlign: 'center', fontSize: 11 }]}>{intensity ? intensity.value.toFixed(2) : '—'}</Text>
-                        <Text style={[styles.gyroAxisValue, { flex: 1, textAlign: 'right', fontSize: 11 }]}>{pos ? pos.value.toFixed(0) : '—'}</Text>
+                        <Text style={[styles.gyroAxisValue, { flex: 1, textAlign: 'center', fontSize: 11 }]}>{acc ? (typeof acc.value === 'number' ? acc.value.toFixed(3) : acc.value) : '—'}</Text>
+                        <Text style={[styles.gyroAxisValue, { flex: 1, textAlign: 'center', fontSize: 11 }]}>{intensity ? String(intensity.value) : '—'}</Text>
+                        <Text style={[styles.gyroAxisValue, { flex: 1, textAlign: 'right', fontSize: 11 }]}>{pos ? `${pos.valueLeft ?? '—'}/${pos.valueRight ?? '—'}` : '—'}</Text>
                       </View>
                     );
                   })}
