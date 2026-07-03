@@ -27,6 +27,14 @@ const METRICS_BY_GAME: Record<string, string[]> = {
   walk_and_turn:    ['pulse-rate', 'accelerometers-std', 'step-counts', 'activity-intensity'],
 };
 
+const METRIC_VALUE_KIND: Record<string, string> = {
+    'pulse-rate': 'numeric',
+    'accelerometers-std': 'numeric',
+    'step-counts': 'numeric',
+    'activity-intensity': 'categorical',   
+    'body-position': 'dual-categorical',   
+};
+
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 interface EmpaticaCfg {
@@ -37,10 +45,17 @@ interface EmpaticaCfg {
   subjectId: string;
 }
 
+// interface MinuteRow {
+//   timestamp: number;
+//   datetime: string;
+//   value: number;
+// }
 interface MinuteRow {
   timestamp: number;
   datetime: string;
-  value: number;
+  value?: number | string;
+  valueLeft?: string | null;
+  valueRight?: string | null;
 }
 
 // ─── Timing helpers ───────────────────────────────────────────────────────────
@@ -79,17 +94,48 @@ async function streamToString(body: unknown): Promise<string> {
   throw new Error('Unexpected S3 body type');
 }
 
-function parseCSV(text: string): MinuteRow[] {
-  const lines = text.trim().split('\n').slice(1);
-  const rows: MinuteRow[] = [];
-  for (const line of lines) {
-    const cols = line.split(',').map(v => v.trim());
-    if (cols.length < 4 || cols[3] === '') continue;
-    const ts  = Number(cols[0]);
-    const val = Number(cols[3]);
-    if (!isNaN(ts) && !isNaN(val)) rows.push({ timestamp: ts, datetime: cols[1], value: val });
-  }
-  return rows;
+// function parseCSV(text: string): MinuteRow[] {
+//   const lines = text.trim().split('\n').slice(1);
+//   const rows: MinuteRow[] = [];
+//   for (const line of lines) {
+//     const cols = line.split(',').map(v => v.trim());
+//     if (cols.length < 4 || cols[3] === '') continue;
+//     const ts  = Number(cols[0]);
+//     const val = Number(cols[3]);
+//     if (!isNaN(ts) && !isNaN(val)) rows.push({ timestamp: ts, datetime: cols[1], value: val });
+//   }
+//   return rows;
+// }
+function parseCSV(text: string, metric: string):MinuteRow[] {
+    const lines = text.trim().split('\n').slice(1);
+    const rows: MinuteRow[] = []; 
+    const kind = METRIC_VALUE_KIND[metric] ?? 'numeric';
+
+    for (const line of lines) {
+        const cols = line.split(',').map((v: string) => v.trim())
+        if (cols.length < 4) continue;
+
+        const ts = Number(cols[0]);
+        if (isNaN(ts)) continue;
+
+        if (kind === 'dual-categorical') {
+            const left = cols[3];
+            const right = cols[4];
+            if (!left && !right) continue; 
+            rows.push({ timestamp: ts, datetime: cols[1], valueLeft: left || null, valueRight: right || null });
+        } else if (kind === 'categorical') {
+            const raw = cols[3];
+            if (!raw) continue; 
+            rows.push({ timestamp: ts, datetime: cols[1], value: raw }); 
+        } else {
+            const raw = cols[3];
+            if (!raw) continue;
+            const val = Number(raw);
+            if (isNaN(val)) continue;
+            rows.push({ timestamp: ts, datetime: cols[1], value: val });
+        }
+    }
+    return rows;
 }
 
 async function fetchMetric(
@@ -107,7 +153,7 @@ async function fetchMetric(
   try {
     const res  = await s3.send(new GetObjectCommand({ Bucket: BUCKET, Key: key }));
     const text = await streamToString(res.Body);
-    return parseCSV(text).filter(r => r.timestamp >= startMs && r.timestamp <= endMs);
+    return parseCSV(text,metric).filter(r => r.timestamp >= startMs && r.timestamp <= endMs);
   } catch (e: unknown) {
     if ((e as { name?: string }).name === 'NoSuchKey') return [];
     throw e;

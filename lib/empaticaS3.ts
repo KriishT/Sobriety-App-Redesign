@@ -1,4 +1,4 @@
-import { EMPATICA_S3, EMPATICA_PARTICIPANT } from './empaticaConfig';
+import { EMPATICA_PARTICIPANT, EMPATICA_S3 } from './empaticaConfig';
 
 // ─── Pure-JS HMAC-SHA256 (no native crypto needed) ────────────────────────────
 // Based on the SHA-256 / HMAC-SHA256 spec, runs in Hermes JS engine.
@@ -128,7 +128,13 @@ export function presignS3Get(key: string, expirySeconds = 300): string {
 }
 
 // ─── CSV parser ───────────────────────────────────────────────────────────────
-
+const METRIC_VALUE_KIND: Record<string, string> = {
+  'pulse-rate': 'numeric',
+  'accelerometers-std': 'numeric',
+  'step-counts': 'numeric',
+  'activity-intensity': 'categorical',
+  'body-position': 'dual-categorical',
+};
 function parseCSV(text: string) {
   const lines = text.trim().split('\n');
   return lines.slice(1).map(line => line.split(',').map(v => v.trim())); // skip header row
@@ -192,14 +198,21 @@ function presignedList(prefix: string, dateStr: string): string {
 export type EmpaticaMinuteRow = {
   timestamp: number; // unix ms
   datetime: string;
-  value: number;
+  // value: number;
+  value: number | string;
 };
-
+export type EmpaticaBodyPositionRow = {
+  timestamp: number;
+  datetime: string;
+  valueLeft: string | null;
+  valueRight: string | null;
+};
 export type EmpaticaSingleLegResult = {
   pulseRate: EmpaticaMinuteRow[];
   accelerometerStd: EmpaticaMinuteRow[];
   activityIntensity: EmpaticaMinuteRow[];
-  bodyPosition: EmpaticaMinuteRow[];
+  // bodyPosition: EmpaticaMinuteRow[];
+  bodyPosition: EmpaticaBodyPositionRow[];
 };
 
 export type EmpaticaWalkTurnResult = {
@@ -212,34 +225,76 @@ export type EmpaticaWalkTurnResult = {
 // Keep for backward compat
 export type EmpaticaGameResult = EmpaticaSingleLegResult | EmpaticaWalkTurnResult;
 
+// async function fetchMetric(
+//   dateStr: string,
+//   deviceId: string,
+//   metric: string,
+//   startMs: number,
+//   endMs: number,
+// ): Promise<EmpaticaMinuteRow[]> {
+//   const { orgId, siteId, participantId, subjectId } = EMPATICA_PARTICIPANT;
+//   const key = `v2/${orgId}/${siteId}/${participantId}/participant_data/${dateStr}/${deviceId}/digital_biomarkers/aggregated_per_minute/${subjectId}_${dateStr}_${metric}.csv`;
+//   console.log(`[S3] Fetching metric: ${metric}`);
+//   console.log(`[S3] Key: ${key}`);
+//   const url = presignS3Get(key, 300);
+//   const res = await fetch(url);
+//   console.log(`[S3] ${metric} response status: ${res.status}`);
+//   if (!res.ok) {
+//     const errText = await res.text();
+//     console.log(`[S3] ${metric} error body: ${errText.slice(0, 300)}`);
+//     return [];
+//   }
+//   const text = await res.text();
+//   console.log(`[S3] ${metric} raw rows: ${text.split('\n').length}`);
+//   const rows = parseCSV(text);
+//   const filtered = rows
+//     .filter(r => r.length >= 4 && r[3]?.trim() !== '') // skip rows with empty value (device_not_recording etc.)
+//     .map(r => ({ timestamp: Number(r[0]), datetime: r[1], value: Number(r[3].trim()) }))
+//     .filter(r => !isNaN(r.value) && r.timestamp >= startMs - 60000 && r.timestamp <= endMs + 60000);
+//   console.log(`[S3] ${metric} rows in window: ${filtered.length}`);
+//   return filtered;
+// }
 async function fetchMetric(
   dateStr: string,
   deviceId: string,
   metric: string,
   startMs: number,
   endMs: number,
-): Promise<EmpaticaMinuteRow[]> {
+): Promise<(EmpaticaMinuteRow | EmpaticaBodyPositionRow)[]> {
   const { orgId, siteId, participantId, subjectId } = EMPATICA_PARTICIPANT;
   const key = `v2/${orgId}/${siteId}/${participantId}/participant_data/${dateStr}/${deviceId}/digital_biomarkers/aggregated_per_minute/${subjectId}_${dateStr}_${metric}.csv`;
-  console.log(`[S3] Fetching metric: ${metric}`);
-  console.log(`[S3] Key: ${key}`);
   const url = presignS3Get(key, 300);
   const res = await fetch(url);
-  console.log(`[S3] ${metric} response status: ${res.status}`);
-  if (!res.ok) {
-    const errText = await res.text();
-    console.log(`[S3] ${metric} error body: ${errText.slice(0, 300)}`);
-    return [];
-  }
+  if (!res.ok) return [];
   const text = await res.text();
-  console.log(`[S3] ${metric} raw rows: ${text.split('\n').length}`);
   const rows = parseCSV(text);
-  const filtered = rows
-    .filter(r => r.length >= 4 && r[3]?.trim() !== '') // skip rows with empty value (device_not_recording etc.)
+  const kind = METRIC_VALUE_KIND[metric] ?? 'numeric';
+
+  if (kind === 'dual-categorical') {
+    return rows
+      .filter(r => r.length >= 4)
+      .map(r => ({
+        timestamp: Number(r[0]),
+        datetime: r[1],
+        valueLeft: r[3] || null,
+        valueRight: r[4] || null,
+      }))
+      .filter(r => !isNaN(r.timestamp) && (r.valueLeft || r.valueRight)
+        && r.timestamp >= startMs - 60000 && r.timestamp <= endMs + 60000);
+  }
+
+  if (kind === 'categorical') {
+    return rows
+      .filter(r => r.length >= 4 && r[3]?.trim() !== '')
+      .map(r => ({ timestamp: Number(r[0]), datetime: r[1], value: r[3].trim() }))
+      .filter(r => !isNaN(r.timestamp) && r.timestamp >= startMs - 60000 && r.timestamp <= endMs + 60000);
+  }
+
+  // numeric（pulse-rate / accelerometers-std / step-counts）保持原逻辑
+  return rows
+    .filter(r => r.length >= 4 && r[3]?.trim() !== '')
     .map(r => ({ timestamp: Number(r[0]), datetime: r[1], value: Number(r[3].trim()) }))
-    .filter(r => !isNaN(r.value) && r.timestamp >= startMs - 60000 && r.timestamp <= endMs + 60000);
-  console.log(`[S3] ${metric} rows in window: ${filtered.length}`);
-  return filtered;
+    .filter(r => !isNaN(r.value as number) && r.timestamp >= startMs - 60000 && r.timestamp <= endMs + 60000);
 }
 
 async function fetchBase(startTime: Date, endTime: Date, metrics: string[]) {
@@ -251,18 +306,42 @@ async function fetchBase(startTime: Date, endTime: Date, metrics: string[]) {
   return Promise.all(metrics.map(m => fetchMetric(dateStr, deviceId, m, startMs, endMs)));
 }
 
+// export async function fetchSingleLegResults(
+//   startTime: Date,
+//   endTime: Date,
+// ): Promise<EmpaticaSingleLegResult | null> {
+//   try {
+//     const [pulseRate, accelerometerStd, activityIntensity, bodyPosition] =
+//       await fetchBase(startTime, endTime, [
+//         'pulse-rate',
+//         'accelerometers-std',
+//         'activity-intensity',
+//         'body-position',
+//       ]);
+//     return { pulseRate, accelerometerStd, activityIntensity, bodyPosition };
+//   } catch (e) {
+//     console.log('[Empatica] fetchSingleLegResults error:', e);
+//     return null;
+//   }
+// }
 export async function fetchSingleLegResults(
   startTime: Date,
   endTime: Date,
 ): Promise<EmpaticaSingleLegResult | null> {
   try {
-    const [pulseRate, accelerometerStd, activityIntensity, bodyPosition] =
-      await fetchBase(startTime, endTime, [
-        'pulse-rate',
-        'accelerometers-std',
-        'activity-intensity',
-        'body-position',
-      ]);
+    const dateStr = startTime.toISOString().slice(0, 10);
+    const startMs = startTime.getTime();
+    const endMs = endTime.getTime();
+    const deviceId = EMPATICA_PARTICIPANT.deviceId;
+
+    const [pulseRate, accelerometerStd, activityIntensity] = await Promise.all([
+      fetchMetric(dateStr, deviceId, 'pulse-rate', startMs, endMs),
+      fetchMetric(dateStr, deviceId, 'accelerometers-std', startMs, endMs),
+      fetchMetric(dateStr, deviceId, 'activity-intensity', startMs, endMs),
+    ]) as [EmpaticaMinuteRow[], EmpaticaMinuteRow[], EmpaticaMinuteRow[]];
+
+    const bodyPosition = await fetchMetric(dateStr, deviceId, 'body-position', startMs, endMs) as EmpaticaBodyPositionRow[];
+
     return { pulseRate, accelerometerStd, activityIntensity, bodyPosition };
   } catch (e) {
     console.log('[Empatica] fetchSingleLegResults error:', e);
@@ -281,7 +360,7 @@ export async function fetchWalkTurnResults(
         'accelerometers-std',
         'step-counts',
         'activity-intensity',
-      ]);
+      ]) as EmpaticaMinuteRow[][];
     return { pulseRate, accelerometerStd, stepCounts, activityIntensity };
   } catch (e) {
     console.log('[Empatica] fetchWalkTurnResults error:', e);
