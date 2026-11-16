@@ -1,7 +1,7 @@
 import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import * as admin from 'firebase-admin';
 import { defineSecret } from 'firebase-functions/params';
-import { onCall, onRequest } from 'firebase-functions/v2/https';
+import { HttpsError, onCall, onRequest } from 'firebase-functions/v2/https';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { Readable } from 'stream';
 
@@ -345,26 +345,49 @@ async function processSessionGames(s3: S3Client, now: number): Promise<void> {
 
 // ─── Manual force-refetch (HTTP) ─────────────────────────────────────────────
 // POST /refetchSession  { sessionId: "..." }
+// Header: Authorization: Bearer <Firebase ID token>
 // Ignores the 3-hour give-up timer so old sessions can be retried after a
 // device-ID or config fix.
+//
+// Access: the caller must be signed in, and must either own the session
+// (token uid === session.userUid) or carry the `admin: true` custom claim.
 
 export const refetchSession = onRequest(
   { secrets: [awsKeyId, awsSecretKey], region: 'us-central1' },
   async (req, res) => {
     if (req.method !== 'POST') { res.status(405).send('POST only'); return; }
 
-    const { sessionId } = req.body as { sessionId?: string };
-    if (!sessionId) { res.status(400).send('missing sessionId'); return; }
+    const authHeader = req.get('Authorization') ?? '';
+    const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!idToken) { res.status(401).send('missing bearer token'); return; }
+    let caller: admin.auth.DecodedIdToken;
+    try {
+      caller = await admin.auth().verifyIdToken(idToken);
+    } catch {
+      res.status(401).send('invalid token');
+      return;
+    }
+
+    const { sessionId } = (req.body ?? {}) as { sessionId?: unknown };
+    if (typeof sessionId !== 'string' || !/^[A-Za-z0-9]{1,64}$/.test(sessionId)) {
+      res.status(400).send('missing or invalid sessionId');
+      return;
+    }
+
+    const sessionDoc = await db.collection('sessions').doc(sessionId).get();
+    if (!sessionDoc.exists) { res.status(404).send('session not found'); return; }
+
+    const d = sessionDoc.data()!;
+    if (d.userUid !== caller.uid && caller.admin !== true) {
+      res.status(403).send('forbidden');
+      return;
+    }
 
     const s3 = new S3Client({
       region: REGION,
       credentials: { accessKeyId: awsKeyId.value(), secretAccessKey: awsSecretKey.value() },
     });
 
-    const sessionDoc = await db.collection('sessions').doc(sessionId).get();
-    if (!sessionDoc.exists) { res.status(404).send('session not found'); return; }
-
-    const d        = sessionDoc.data()!;
     const gameTimes = (d.gameTimes ?? {}) as Record<string, string>;
 
     const cfg: EmpaticaCfg = {
@@ -437,8 +460,12 @@ export const fetchEmpaticaData = onSchedule(
 const APP_PASSWORD = 'sobriety-app-participant';
 
 export const ensureUserWithEmail = onCall(async (request) => {
-  const email = (request.data?.email ?? '').trim().toLowerCase();
-  if (!email) throw new Error('Email is required.');
+  const raw = request.data?.email;
+  const email = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (!email) throw new HttpsError('invalid-argument', 'Email is required.');
+  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new HttpsError('invalid-argument', 'Invalid email address.');
+  }
 
   try {
     const user = await admin.auth().getUserByEmail(email);
@@ -457,3 +484,49 @@ export const ensureUserWithEmail = onCall(async (request) => {
   return { success: true };
 });
 
+
+// ─── Authenticated Empatica CSV proxy ─────────────────────────────────────────
+// Lets the app read the watch's per-minute CSVs WITHOUT shipping AWS keys inside
+// the app bundle. The caller must be signed in; the S3 key is built server-side
+// from validated parts, so only the five biomarker CSV types can be read.
+
+const ALLOWED_METRICS = new Set(Object.keys(METRIC_VALUE_KIND));
+const ID_PART = /^[A-Za-z0-9._-]{1,64}$/;
+const DATE_PART = /^\d{4}-\d{2}-\d{2}$/;
+
+export const getEmpaticaCsv = onCall(
+  { secrets: [awsKeyId, awsSecretKey], region: 'us-central1' },
+  async (request) => {
+    if (!request.auth) throw new HttpsError('unauthenticated', 'Sign in required.');
+
+    const { orgId, siteId, participantId, deviceId, subjectId, dateStr, metric } =
+      (request.data ?? {}) as Record<string, unknown>;
+
+    const idParts = [orgId, siteId, participantId, deviceId, subjectId];
+    if (!idParts.every(p => typeof p === 'string' && ID_PART.test(p))
+        || typeof dateStr !== 'string' || !DATE_PART.test(dateStr)
+        || typeof metric !== 'string' || !ALLOWED_METRICS.has(metric)) {
+      throw new HttpsError('invalid-argument', 'Invalid Empatica request.');
+    }
+
+    const key =
+      `v2/${orgId}/${siteId}/${participantId}/participant_data/` +
+      `${dateStr}/${deviceId}/digital_biomarkers/aggregated_per_minute/` +
+      `${subjectId}_${dateStr}_${metric}.csv`;
+
+    const s3 = new S3Client({
+      region: REGION,
+      credentials: { accessKeyId: awsKeyId.value(), secretAccessKey: awsSecretKey.value() },
+    });
+
+    try {
+      const res = await s3.send(new GetObjectCommand({ Bucket: BUCKET, Key: key }));
+      return { csv: await streamToString(res.Body) };
+    } catch (e: unknown) {
+      const name = (e as { name?: string }).name;
+      if (name === 'NoSuchKey' || name === 'AccessDenied') return { csv: null };
+      console.error('[getEmpaticaCsv] S3 error:', e);
+      throw new HttpsError('internal', 'Could not read Empatica data.');
+    }
+  },
+);

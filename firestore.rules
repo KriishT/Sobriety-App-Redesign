@@ -1,0 +1,49 @@
+rules_version = '2';
+
+// Firestore security rules for project sobreity-test.
+//
+// NOT wired into firebase.json on purpose, so a normal `firebase deploy` can't
+// push them by accident. Review in the Firebase console Rules Playground (or the
+// emulator), then deploy deliberately — see docs/BACKEND.md ("Security rules").
+//
+// Matches how the app uses Firestore:
+//   - every client read is `where('userUid', '==', <own uid>)`
+//   - clients create / update their own `sessions` and create `game_results`
+//   - clients never delete; Cloud Functions (Admin SDK) bypass these rules and
+//     write the Empatica fields.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+    function isOwner() {
+      return signedIn() && resource.data.userUid == request.auth.uid;
+    }
+    function creatingOwn() {
+      return signedIn() && request.resource.data.userUid == request.auth.uid;
+    }
+    function ownerUnchanged() {
+      return request.resource.data.userUid == resource.data.userUid;
+    }
+
+    match /sessions/{sessionId} {
+      allow read:   if isOwner();
+      allow create: if creatingOwn();
+      allow update: if isOwner() && ownerUnchanged();
+      allow delete: if false;
+    }
+
+    match /game_results/{resultId} {
+      allow read:   if isOwner();
+      allow create: if creatingOwn();
+      allow update: if false;   // the app never edits an individual result
+      allow delete: if false;
+    }
+
+    // Everything else is closed.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

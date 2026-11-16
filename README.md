@@ -1,50 +1,44 @@
-# Welcome to your Expo app 👋
+# ImpairMate — Sobriety Field Tests
 
-This is an [Expo](https://expo.dev) project created with [`create-expo-app`](https://www.npmjs.com/package/create-expo-app).
+A React Native (Expo) app that administers a battery of nine impairment/sobriety field tests on a smartphone, stores results in Firebase, and correlates balance/gait tests with data from an Empatica wrist watch. Built for an in-person research study.
 
-## Get started
+| Test | Measures |
+|---|---|
+| Visual Pursuit | eye tracking / nystagmus (front-camera video → analysis API) |
+| DSST | digit-symbol substitution (processing speed) |
+| Tongue Twisters | speech clarity/articulation (audio → analysis API) |
+| Choice Reaction | press/release reaction time + time perception |
+| Stroop Naming | selective attention |
+| Trail Task | visual search / sequencing |
+| Typing Challenge | fine-motor accuracy and speed |
+| Single Leg Stand | balance (gyroscope + watch) |
+| Walk and Turn | gait (gyroscope + watch) |
 
-1. Install dependencies
+Run them individually, or as a randomized **Full Session** that autosaves after each test and can be resumed.
 
-   ```bash
-   npm install
-   ```
-
-2. Start the app
-
-   ```bash
-   npx expo start
-   ```
-
-In the output, you'll find options to open the app in a
-
-- [development build](https://docs.expo.dev/develop/development-builds/introduction/)
-- [Android emulator](https://docs.expo.dev/workflow/android-studio-emulator/)
-- [iOS simulator](https://docs.expo.dev/workflow/ios-simulator/)
-- [Expo Go](https://expo.dev/go), a limited sandbox for trying out app development with Expo
-
-You can start developing by editing the files inside the **app** directory. This project uses [file-based routing](https://docs.expo.dev/router/introduction).
-
-## Get a fresh project
-
-When you're ready, run:
+## Quick start
 
 ```bash
-npm run reset-project
+npm install
+npx expo start              # needs a development build — Expo Go can't load the native modules
+npm run android             # build & run on a connected Android device/emulator
+npm run lint
+npx tsc --noEmit
 ```
 
-This command will move the starter code to the **app-example** directory and create a blank **app** directory where you can start developing.
+Empatica watch data is read through the `getEmpaticaCsv` Cloud Function (deploy `functions/` first), so no AWS keys are needed in the app. Firebase config is hardcoded in `lib/firebase.ts`.
+First launch: sign in with an email, then enter the Empatica **participant full ID** (e.g. `2872-1-1-1`) and **watch serial**.
 
-## Learn more
+Cloud Functions live in `functions/` (`npm run build`, `firebase deploy --only functions --project sobreity-test`).
 
-To learn more about developing your project with Expo, look at the following resources:
+## Documentation
 
-- [Expo documentation](https://docs.expo.dev/): Learn fundamentals, or go into advanced topics with our [guides](https://docs.expo.dev/guides).
-- [Learn Expo tutorial](https://docs.expo.dev/tutorial/introduction/): Follow a step-by-step tutorial where you'll create a project that runs on Android, iOS, and the web.
+Start with **[CLAUDE.md](CLAUDE.md)** (also a good human overview), then:
 
-## Join the community
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — routing, state, auth, session flow, offline queues
+- [docs/GAMES.md](docs/GAMES.md) — each test's rules, metrics, and scoring
+- [docs/DATA_MODEL.md](docs/DATA_MODEL.md) — Firestore / Storage / S3 shapes and status machines
+- [docs/BACKEND.md](docs/BACKEND.md) — Cloud Functions, external APIs, scripts, build & deploy
+- [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md) — security findings, gotchas, dead code
 
-Join our community of developers creating universal apps.
-
-- [Expo on GitHub](https://github.com/expo/expo): View our open source platform and contribute.
-- [Discord community](https://chat.expo.dev): Chat with Expo users and ask questions.
+> Do not run `npm run reset-project` — it's Expo boilerplate that relocates `app/`.
