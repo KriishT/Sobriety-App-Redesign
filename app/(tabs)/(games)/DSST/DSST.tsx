@@ -351,8 +351,13 @@ export default function DSST() {
   const [totalAttempts, setTotalAttempts] = useState(0);
   const scoreRef = useRef(0);
   const attemptsRef = useRef(0);
+  // Per-item timing, both measured from the moment the symbol (digit) appears:
+  //   itemInitiationTimes — appearance → first touch on the drawing canvas
+  //   itemTimes           — appearance → Submit press ("Next"/"Done")
   const itemTimesRef = useRef<number[]>([]);
+  const itemInitiationTimesRef = useRef<number[]>([]);
   const itemStartTimeRef = useRef<number>(0);
+  const itemDrawStartTimeRef = useRef<number | null>(null);
 
   // ── drawing state (dot-connect pattern lock) ──
   // strokes: array of completed strokes (each stroke = array of dot indices)
@@ -394,6 +399,8 @@ export default function DSST() {
     setScore(0); scoreRef.current = 0;
     setTotalAttempts(0); attemptsRef.current = 0;
     itemTimesRef.current = [];
+    itemInitiationTimesRef.current = [];
+    itemDrawStartTimeRef.current = null;
     setTimeLeft(60);
     clearDrawing();
     // setCurrentDigit(Math.floor(Math.random() * 10));
@@ -413,7 +420,8 @@ export default function DSST() {
           score: scoreRef.current,
           totalAttempts: attemptsRef.current,
           accuracy: attemptsRef.current > 0 ? Math.round((scoreRef.current / attemptsRef.current) * 100) : 0,
-          itemTimes: itemTimesRef.current,
+          itemTimes: itemTimesRef.current,                     // symbol appearance → Submit (drawing completion)
+          itemInitiationTimes: itemInitiationTimesRef.current, // symbol appearance → first touch (drawing initiation)
         };
         if (sessionMode === 'full_session') {
           completeGame('dsst', metricsPayload, gameStartTimeRef.current ?? new Date());
@@ -460,6 +468,11 @@ export default function DSST() {
       onMoveShouldSetPanResponder:  () => true,
 
       onPanResponderGrant: (evt) => {
+        // First touch on the canvas for this symbol = drawing initiation.
+        // Not reset by Clear, so it always reflects the participant's first move.
+        if (itemDrawStartTimeRef.current === null) {
+          itemDrawStartTimeRef.current = Date.now();
+        }
         // Start new stroke — clear visited set for this stroke
         visitedInCurrentRef.current = new Set();
         currentStrokeRef.current    = [];
@@ -505,7 +518,11 @@ export default function DSST() {
     const expected   = sessionMap[currentDigit];
     const correct    = recognized === expected;
 
-    itemTimesRef.current = [...itemTimesRef.current, Date.now() - itemStartTimeRef.current];
+    // Both intervals run from the moment the symbol appeared on screen.
+    const submitTime = Date.now();
+    const drawStart  = itemDrawStartTimeRef.current ?? submitTime;
+    itemInitiationTimesRef.current = [...itemInitiationTimesRef.current, drawStart  - itemStartTimeRef.current];
+    itemTimesRef.current           = [...itemTimesRef.current,           submitTime - itemStartTimeRef.current];
 
     if (correct) { setScore(s => { scoreRef.current = s + 1; return s + 1; }); }
     setTotalAttempts(t => { attemptsRef.current = t + 1; return t + 1; });
@@ -516,7 +533,9 @@ export default function DSST() {
       clearDrawing();
       // setCurrentDigit(Math.floor(Math.random() * 10));
       setCurrentDigit(prev => getNextDigit(prev));
+      // The next symbol appears now: restart both clocks.
       itemStartTimeRef.current = Date.now();
+      itemDrawStartTimeRef.current = null;
     }, 700);
   }, [sessionMap, currentDigit, clearDrawing]);
 

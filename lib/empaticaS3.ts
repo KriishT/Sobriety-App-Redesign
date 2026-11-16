@@ -1,4 +1,6 @@
+import { httpsCallable } from 'firebase/functions';
 import { EMPATICA_PARTICIPANT, EMPATICA_S3 } from './empaticaConfig';
+import { functions } from './firebase';
 
 // ─── Pure-JS HMAC-SHA256 (no native crypto needed) ────────────────────────────
 // Based on the SHA-256 / HMAC-SHA256 spec, runs in Hermes JS engine.
@@ -254,6 +256,44 @@ export type EmpaticaGameResult = EmpaticaSingleLegResult | EmpaticaWalkTurnResul
 //   console.log(`[S3] ${metric} rows in window: ${filtered.length}`);
 //   return filtered;
 // }
+/**
+ * Returns the raw per-minute CSV for one metric, or null if it doesn't exist /
+ * can't be read.
+ *
+ * Preferred path: the authenticated `getEmpaticaCsv` Cloud Function, which holds
+ * the AWS credentials server-side so they don't have to ship in the app bundle.
+ *
+ * Legacy fallback: if the function call itself fails (e.g. not deployed yet) AND
+ * EXPO_PUBLIC_AWS_* keys are still present in this build, read S3 directly with a
+ * presigned URL. Once the function is deployed, delete those two EXPO_PUBLIC_AWS_*
+ * entries from .env and rebuild — the fallback then never triggers.
+ */
+async function fetchCsvText(
+  dateStr: string,
+  deviceId: string,
+  metric: string,
+): Promise<string | null> {
+  const { orgId, siteId, participantId, subjectId } = EMPATICA_PARTICIPANT;
+
+  try {
+    const call = httpsCallable<Record<string, string>, { csv: string | null }>(functions, 'getEmpaticaCsv');
+    const res = await call({ orgId, siteId, participantId, deviceId, subjectId, dateStr, metric });
+    return res.data.csv ?? null; // null = file doesn't exist (not an error)
+  } catch (e: any) {
+    console.log(`[S3] getEmpaticaCsv failed for ${metric}:`, e?.code ?? e?.message ?? e);
+    if (!EMPATICA_S3.accessKeyId || !EMPATICA_S3.secretAccessKey) return null;
+  }
+
+  const key = `v2/${orgId}/${siteId}/${participantId}/participant_data/${dateStr}/${deviceId}/digital_biomarkers/aggregated_per_minute/${subjectId}_${dateStr}_${metric}.csv`;
+  try {
+    const res = await fetch(presignS3Get(key, 300));
+    if (!res.ok) return null;
+    return await res.text();
+  } catch {
+    return null;
+  }
+}
+
 async function fetchMetric(
   dateStr: string,
   deviceId: string,
@@ -261,12 +301,8 @@ async function fetchMetric(
   startMs: number,
   endMs: number,
 ): Promise<(EmpaticaMinuteRow | EmpaticaBodyPositionRow)[]> {
-  const { orgId, siteId, participantId, subjectId } = EMPATICA_PARTICIPANT;
-  const key = `v2/${orgId}/${siteId}/${participantId}/participant_data/${dateStr}/${deviceId}/digital_biomarkers/aggregated_per_minute/${subjectId}_${dateStr}_${metric}.csv`;
-  const url = presignS3Get(key, 300);
-  const res = await fetch(url);
-  if (!res.ok) return [];
-  const text = await res.text();
+  const text = await fetchCsvText(dateStr, deviceId, metric);
+  if (text === null) return [];
   const rows = parseCSV(text);
   const kind = METRIC_VALUE_KIND[metric] ?? 'numeric';
 

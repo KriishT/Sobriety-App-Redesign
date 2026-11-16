@@ -1,0 +1,36 @@
+rules_version = '2';
+
+// Firebase Storage security rules for bucket sobreity-test.firebasestorage.app
+//
+// NOT wired into firebase.json on purpose — review, then deploy deliberately
+// (see docs/BACKEND.md, "Security rules").
+//
+// The app uploads with the signed-in user's ID token to:
+//   videos/<subjectId>/visual_pursuit/<file>.mp4
+//   audio/<participantFullId>/tongue_twister/<file>.m4a
+// Paths are keyed by participant, not uid, so the rules can only require sign-in,
+// the right media type and a size cap. Nothing is publicly listable or deletable.
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    match /videos/{subjectId}/{game}/{file} {
+      allow read: if request.auth != null;
+      allow create: if request.auth != null
+                    && request.resource.contentType.matches('video/.*')
+                    && request.resource.size < 500 * 1024 * 1024;
+      allow update, delete: if false;
+    }
+
+    match /audio/{participantId}/{game}/{file} {
+      allow read: if request.auth != null;
+      allow create: if request.auth != null
+                    && request.resource.contentType.matches('audio/.*')
+                    && request.resource.size < 50 * 1024 * 1024;
+      allow update, delete: if false;
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}
