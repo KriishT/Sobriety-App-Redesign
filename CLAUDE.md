@@ -8,7 +8,7 @@ Orientation file for AI assistants (and humans). Read this first; it links to de
 
 - Platform: Android is the primary target (dev client / `expo run:android`); iOS config exists; web is not a real target.
 - Stack: Expo SDK 55, React Native 0.83, React 19, expo-router 55 (file-based routing, `typedRoutes`), React Compiler enabled, New Architecture on, TypeScript strict.
-- Backend: Firebase project **`sobreity-test`** (sic — the typo is the real project id): Auth, Firestore, Storage, Cloud Functions (`functions/`). Two external ML/analysis APIs run on ngrok tunnels (see [docs/BACKEND.md](docs/BACKEND.md)).
+- Backend: Firebase project **`sobreity-test`** (sic — the typo is the real project id): Auth, Firestore, Storage, Cloud Functions (`functions/`). External analysis APIs use Cloudflare (Gaze) and ngrok (speech); see [docs/BACKEND.md](docs/BACKEND.md).
 - Repo: `github.com/KriishT/Sobriety-App-Redesign`, default branch `master`. Contributors: Kriish Tiwari, Shengnan Chen.
 
 ## Doc map
@@ -29,7 +29,8 @@ npx expo start               # Metro / dev server (needs a dev client build, not
 npm run android              # expo run:android  (native build; /android is gitignored & generated)
 npm run ios                  # expo run:ios
 npm run lint                 # expo lint (eslint-config-expo flat config)
-npx tsc --noEmit             # type-check (strict). There is NO test suite.
+npx tsc --noEmit             # type-check (strict)
+node --test tests/gaze-api.test.cjs  # offline Gaze migration regression tests
 
 # Cloud Functions (separate package in functions/, Node 20)
 cd functions && npm install && npm run build      # tsc -> functions/lib
@@ -90,12 +91,12 @@ Path alias: `@/*` → repo root (e.g. `@/lib/SessionContext`).
 - Logging is `console.log('[Tag] …')` with tags like `[Session]`, `[SessionQueue]`, `[UploadQueue]`, `[Storage]`, `[Firestore]`, `[S3]`, `[VP]`, `[TT]`.
 - Firestore queries are intentionally **single-field** (`where('userUid','==',uid)`) with client-side filtering to avoid composite indexes. Keep it that way unless you also add indexes.
 - Duplicate-doc prevention is a recurring theme: session docs are keyed by `partialSessionIdRef`, updates use **dot-notation** (`games.<game>`) so background patches (VP video URLs, TT audio URLs) are never clobbered.
-- No tests, no CI. Verify with `npx tsc --noEmit` and `npm run lint`, and by running on a device.
+- Gaze migration tests: `node --test tests/gaze-api.test.cjs` (mocked external effects). No broader test suite or CI. Also verify with `npx tsc --noEmit`, `npm run lint`, and a device.
 
 ## Things to be careful about (details in docs/KNOWN_ISSUES.md)
 
 - **Secrets**: Firebase config is hardcoded in `lib/firebase.ts` (ignores `.env`; fine — web keys are public). The app reads Empatica S3 data via the authenticated `getEmpaticaCsv` Cloud Function; the old `EXPO_PUBLIC_AWS_*` env vars are only a legacy fallback and should be removed from `.env` once that function is deployed (they'd be inlined in the bundle). `scripts/refetch-empatica.js` takes AWS creds from env vars. All users still share one fixed password and `ensureUserWithEmail` is an unauthenticated callable (known, accepted for now). `firestore.rules` / `storage.rules` exist but are not deployed. Never print/commit secret values. See [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md) §1 for status.
 - **Study data**: `june20-21/`, `june28-29/`, `sessions_*.csv` are real study data (emails, participant IDs). They're gitignored now — keep it that way.
-- ngrok endpoints for Visual Pursuit and Tongue Twister are hardcoded and ephemeral; if they're down, analysis silently yields `apiSuccess:false` / missing metrics.
+- Visual Pursuit uses the authenticated Cloudflare Gaze ingress (local setup: [docs/GAZE_API.md](docs/GAZE_API.md)); Tongue Twister retains its ngrok endpoint. Service downtime yields `apiSuccess:false` / missing metrics.
 - Game durations shown on the dashboard cards don't match actual timers (see docs/GAMES.md).
 - The working tree usually has uncommitted in-progress changes; check `git status`/`git diff` before assuming `HEAD` is what's running.

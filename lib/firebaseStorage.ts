@@ -2,6 +2,7 @@ import { ref, getDownloadURL } from 'firebase/storage';
 import { auth, storage } from './firebase';
 import * as FileSystem from 'expo-file-system/legacy';
 import { retryAsync } from './retry';
+import { logGazeDiagnostic } from './gazeApi';
 
 const BUCKET = 'sobreity-test.firebasestorage.app';
 
@@ -54,13 +55,16 @@ export async function uploadVideo(
       ? `${subjectId}_${timestamp}_${parts[1]}_${parts[0]}.mp4`
       : `${subjectId}_${timestamp}_${label}.mp4`;
     const path = `videos/${subjectId}/${gameType}/${filename}`;
-    console.log(`[Storage] Uploading video: ${path}`);
+    if (gameType === 'visual_pursuit') logGazeDiagnostic('Firebase video upload started.');
+    else console.log(`[Storage] Uploading video: ${path}`);
     // Retry on transient network failures so a flaky connection doesn't lose the recording.
     const url = await retryAsync(() => nativeUpload(localUri, path, 'video/mp4'), 3, 2000);
-    console.log(`[Storage] Video uploaded: ${url}`);
+    if (gameType === 'visual_pursuit') logGazeDiagnostic('Firebase video upload succeeded.');
+    else console.log(`[Storage] Video uploaded: ${url}`);
     return url;
   } catch (e) {
-    console.log('[Storage] Video upload error (all retries failed):', e);
+    if (gameType === 'visual_pursuit') logGazeDiagnostic('Firebase video upload failed after retries.');
+    else console.log('[Storage] Video upload error (all retries failed):', e);
     return null;
   }
 }

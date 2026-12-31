@@ -2,6 +2,7 @@ import { addDoc, arrayUnion, collection, doc, getDocs, query, serverTimestamp, u
 import { db, auth } from './firebase';
 import { EMPATICA_PARTICIPANT } from './empaticaConfig';
 import { retryAsync } from './retry';
+import { logGazeDiagnostic } from './gazeApi';
 
 export type GameType =
   | 'visual_pursuit'
@@ -192,10 +193,12 @@ export async function saveGameResult(
         empaticaSubjectId:     EMPATICA_PARTICIPANT.subjectId,
       } : {}),
     }), 3, 2000);
-    console.log(`[Firestore] Saved ${gameType} result:`, docRef.id);
+    if (gameType === 'visual_pursuit') logGazeDiagnostic('Firestore individual measurements saved.');
+    else console.log(`[Firestore] Saved ${gameType} result:`, docRef.id);
     return docRef.id;
   } catch (e) {
-    console.log('[Firestore] Save error (all retries failed):', e);
+    if (gameType === 'visual_pursuit') logGazeDiagnostic('Firestore individual measurement persistence failed after retries.');
+    else console.log('[Firestore] Save error (all retries failed):', e);
     return null;
   }
 }
@@ -251,9 +254,11 @@ export async function updateSessionGameResult(
     await retryAsync(() => updateDoc(doc(db, 'sessions', sessionDocId), {
       [`games.${gameType}`]: metrics,
     }), 3, 2000);
-    console.log(`[Firestore] Patched session ${sessionDocId} → games.${gameType}`);
+    if (gameType === 'visual_pursuit') logGazeDiagnostic('Firestore session measurements saved.');
+    else console.log(`[Firestore] Patched session ${sessionDocId} → games.${gameType}`);
   } catch (e) {
-    console.log('[Firestore] updateSessionGameResult error (all retries failed):', e);
+    if (gameType === 'visual_pursuit') logGazeDiagnostic('Firestore session measurement persistence failed after retries.');
+    else console.log('[Firestore] updateSessionGameResult error (all retries failed):', e);
   }
 }
 

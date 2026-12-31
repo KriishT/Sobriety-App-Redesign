@@ -1,6 +1,7 @@
 ﻿import { EMPATICA_PARTICIPANT } from "@/lib/empaticaConfig";
 import { uploadVideo } from "@/lib/firebaseStorage";
 import { saveGameResult, updateSessionGameResult } from "@/lib/firestore";
+import { GAZE_API_BASE as API_BASE, getGazeHeaders, logGazeDiagnostic, logGazeTestCounts } from "@/lib/gazeApi";
 import { enqueueUpload } from "@/lib/uploadQueue";
 import { useSession } from "@/lib/SessionContext";
 import { Ionicons } from "@expo/vector-icons";
@@ -36,7 +37,6 @@ const VERTICAL_BOTTOM_MARGIN = 12; // rest position near bottom — longer upwar
 function getVerticalRestY(canvasHeight: number) {
   return Math.max(VERTICAL_TOP_Y, canvasHeight - BALL_SIZE - VERTICAL_BOTTOM_MARGIN);
 }
-const API_BASE = "https://ubescgazeapi3400.ngrok.pro";
 
 // PiP camera dimensions (fixed — never changes during recording)
 const PIP_W = 88;
@@ -497,16 +497,16 @@ export default function VisualPursuit() {
   };
 
   const startRecording = () => {
-    console.log(`[VP] startRecording — cameraRef:${!!cameraRef.current} cameraReady:${cameraReadyRef.current} isRecording:${isRecordingRef.current}`);
+    logGazeDiagnostic('Starting eye video recording.');
     if (!cameraRef.current || !cameraReadyRef.current || isRecordingRef.current) {
-      console.log('[VP] startRecording SKIPPED');
+      logGazeDiagnostic('Eye video recording skipped: camera unavailable or already recording.');
       return;
     }
     isRecordingRef.current = true;
     recordingPromiseRef.current = cameraRef.current.recordAsync({ maxDuration: 300 });
     recordingPromiseRef.current.then(
-      r => console.log("[VP] recordAsync resolved:", r?.uri ?? "null"),
-      e => console.log("[VP] recordAsync rejected:", e),
+      r => logGazeDiagnostic(r?.uri ? 'Eye video recording completed.' : 'Eye video recording returned no file.'),
+      () => logGazeDiagnostic('Eye video recording failed.'),
     );
   };
 
@@ -537,8 +537,10 @@ export default function VisualPursuit() {
     const namedUri = `${FileSystem.documentDirectory}api_${filename}`;
 
     try {
+      const headers = getGazeHeaders();
       await FileSystem.copyAsync({ from: uri, to: namedUri });
 
+      logGazeDiagnostic('Gaze API video request initiated.');
       const result = await Promise.race([
         FileSystem.uploadAsync(
           `${API_BASE}/predict/video?sample_rate=4&overlay=0`,
@@ -548,6 +550,7 @@ export default function VisualPursuit() {
             uploadType: FileSystem.FileSystemUploadType.MULTIPART,
             fieldName: 'video',
             mimeType: 'video/mp4',
+            headers,
           },
         ),
         // 120 s hard cap — horizontal videos are ~47 MB and take the most time
@@ -558,14 +561,25 @@ export default function VisualPursuit() {
 
       FileSystem.deleteAsync(namedUri, { idempotent: true }).catch(() => {});
 
+      logGazeDiagnostic(`Gaze video upload HTTP status: ${result.status}`);
       if (result.status < 200 || result.status >= 300) {
-        console.log('[VP] API error:', result.status, result.body?.slice(0, 200));
+        logGazeDiagnostic(result.status === 401 || result.status === 403
+          ? 'Gaze video upload authentication failed (401/403).'
+          : 'Gaze video upload failed (HTTP response).');
         return null;
       }
-      return JSON.parse(result.body);
+      const data = JSON.parse(result.body);
+      logGazeTestCounts({
+        totalFrames: data.n_total_frames,
+        pupilDetected: data.n_pupil_detected,
+        irisDetected: data.n_iris_detected,
+      });
+      return data;
     } catch (e) {
       FileSystem.deleteAsync(namedUri, { idempotent: true }).catch(() => {});
-      console.log('[VP] analyzeVideo error:', e);
+      logGazeDiagnostic(e instanceof Error && e.message === 'analyzeVideo timeout'
+        ? 'Gaze video upload timed out (120 seconds).'
+        : 'Gaze video upload failed (credentials, file, network, or response parsing).');
       return null;
     }
   };
@@ -653,18 +667,17 @@ export default function VisualPursuit() {
   };
 
   const stopAndSaveRound = async (round: RoundKey): Promise<string | null> => {
-    console.log(`[VP] stopAndSaveRound START: ${round} — isRecording:${isRecordingRef.current}`);
+    logGazeDiagnostic('Saving eye video round.');
     const rawUri = await stopRecording();
-    console.log(`[VP] stopAndSaveRound ${round} — rawUri: ${rawUri ?? 'NULL'}`);
-    if (!rawUri) { console.log(`[VP] ${round} — no URI from stopRecording`); return null; }
+    if (!rawUri) { logGazeDiagnostic('No eye video file from recording.'); return null; }
     // Copy from camera cache to documentDirectory so fetch() can access it for upload
     try {
       const dest = `${FileSystem.documentDirectory}vp_${round}_${Date.now()}.mp4`;
       await FileSystem.copyAsync({ from: rawUri, to: dest });
-      console.log(`[VP] ${round} saved: ${dest}`);
+      logGazeDiagnostic('Eye video round saved locally.');
       return dest;
-    } catch (e) {
-      console.log(`[VP] ${round} copy failed, using raw uri:`, e);
+    } catch {
+      logGazeDiagnostic('Eye video copy failed; using original recording file.');
       return rawUri;
     }
   };
@@ -712,13 +725,23 @@ export default function VisualPursuit() {
     // Downloads frames.json from the API and computes nystagmus metrics from
     // the per-frame gaze_offset_px (pupil_center minus iris_center).
     const computeNystagmus = async (jsonUrl: string): Promise<Record<string, any> | null> => {
+      let jsonTimeout: ReturnType<typeof setTimeout> | undefined;
       try {
+        const headers = getGazeHeaders(jsonUrl);
         const jsonController = new AbortController();
-        const jsonTimeout = setTimeout(() => jsonController.abort(), 30000);
-        const res = await fetch(jsonUrl, { signal: jsonController.signal });
+        jsonTimeout = setTimeout(() => jsonController.abort(), 30000);
+        logGazeDiagnostic('Gaze JSON download initiated.');
+        const res = await fetch(jsonUrl, { headers, signal: jsonController.signal, redirect: 'error' });
         clearTimeout(jsonTimeout);
-        if (!res.ok) { console.log('[VP] frames.json fetch failed:', res.status); return null; }
+        logGazeDiagnostic(`Gaze JSON download HTTP status: ${res.status}`);
+        if (!res.ok) {
+          logGazeDiagnostic(res.status === 401 || res.status === 403
+            ? 'Gaze JSON download authentication failed (401/403).'
+            : 'Gaze JSON download failed (HTTP response).');
+          return null;
+        }
         const data = await res.json();
+        logGazeDiagnostic('Gaze JSON download succeeded.');
         const frames: any[] = data.frames ?? [];
 
         // Only frames where both pupil and iris were detected have a gaze offset
@@ -726,7 +749,12 @@ export default function VisualPursuit() {
           .map((f: any) => f.gaze_offset_px)
           .filter((g: any) => Array.isArray(g) && g.length === 2);
 
-        if (offsets.length < 3) return null;   // not enough data
+        logGazeTestCounts({ gazeFrames: offsets.length });
+        if (offsets.length < 3) {
+          logGazeDiagnostic('Insufficient valid gaze frames (at least three required).');
+          logGazeDiagnostic('Eye measurement calculation unavailable.');
+          return null;
+        }
 
         const xs = offsets.map((g: number[]) => g[0]);
         const ys = offsets.map((g: number[]) => g[1]);
@@ -759,6 +787,7 @@ export default function VisualPursuit() {
         const xNystagmus = round1(xJitter * (xDirChanges / (frames.length / fps)));
         const yNystagmus = round1(yJitter * (yDirChanges / (frames.length / fps)));
 
+        logGazeDiagnostic('Eye measurement calculation succeeded.');
         return {
           gazeFrames:       offsets.length,
           xAmplitudePx:     round1(Math.max(...xs.map(Math.abs))),
@@ -773,8 +802,13 @@ export default function VisualPursuit() {
           yNystagmusScore:  yNystagmus,  // vertical involuntary oscillation (VAN proxy)
         };
       } catch (e) {
-        console.log('[VP] computeNystagmus error:', e);
+        logGazeDiagnostic(e instanceof Error && e.name === 'AbortError'
+          ? 'Gaze JSON download timed out (30 seconds).'
+          : 'Gaze JSON download failed (credentials, network, or response parsing).');
+        logGazeDiagnostic('Eye measurement calculation unavailable.');
         return null;
+      } finally {
+        clearTimeout(jsonTimeout);
       }
     };
 
@@ -784,12 +818,12 @@ export default function VisualPursuit() {
     const uploadRound = async (round: RoundKey, sessionDocId: string | null) => {
       const uri = capturedUris[round];
       if (!uri) return { round, localUri: null, videoUrl: null, apiResult: null, apiSuccess: false, nystagmus: null };
-      const videoUrl = await uploadVideo(uri, EMPATICA_PARTICIPANT.subjectId, "visual_pursuit", round).catch(e => {
-        console.log(`[VP] Upload failed for ${round}:`, e);
+      const videoUrl = await uploadVideo(uri, EMPATICA_PARTICIPANT.subjectId, "visual_pursuit", round).catch(() => {
         return null;
       });
 
       if (!videoUrl) {
+        logGazeDiagnostic('Firebase video upload failed; queuing video for retry.');
         // Upload failed — queue for automatic retry when connectivity is restored
         await enqueueUpload({
           type: "video",
@@ -806,12 +840,12 @@ export default function VisualPursuit() {
 
       // Run API analysis BEFORE deleting the local file — analyzeVideo reads the
       // same uri, and deleting it first caused "Network request failed" errors.
-      const apiResult = await analyzeVideo(uri, round).catch(e => {
-        console.log(`[VP] API failed for ${round}:`, e);
+      const apiResult = await analyzeVideo(uri, round).catch(() => {
+        logGazeDiagnostic('Gaze video analysis failed.');
         return null;
       });
       // Download and process per-frame data immediately — the json_url is only
-      // valid while the API server is running (ngrok session).
+      // available while the Gaze service retains the analysis artifacts.
       const nystagmus = apiResult?.json_url
         ? await computeNystagmus(`${API_BASE}${apiResult.json_url}`)
         : null;
@@ -892,7 +926,7 @@ export default function VisualPursuit() {
           for (let i = 0; i < 10; i++) {
             await new Promise(r => setTimeout(r, 1000));
             sessionDocId = getPartialSessionId();
-            if (sessionDocId) { console.log(`[VP] Got sessionDocId after ${i + 1}s wait`); break; }
+            if (sessionDocId) { logGazeDiagnostic('Session document became available for background measurements.'); break; }
           }
         }
 
@@ -903,6 +937,8 @@ export default function VisualPursuit() {
         // Patch Firestore directly — works even after resetSession() has been called.
         if (sessionDocId) {
           await updateSessionGameResult(sessionDocId, "visual_pursuit", metrics);
+        } else {
+          logGazeDiagnostic('Session document unavailable; measurements rely on a later session save.');
         }
       })();
       addPendingJob(job);
@@ -1102,7 +1138,7 @@ export default function VisualPursuit() {
             mode="video"
             mute={true}
             onCameraReady={() => {
-              console.log("[VP] onCameraReady");
+              logGazeDiagnostic('Eye camera ready.');
               cameraReadyRef.current = true;
               if (pendingRecordRef.current) {
                 pendingRecordRef.current = false;

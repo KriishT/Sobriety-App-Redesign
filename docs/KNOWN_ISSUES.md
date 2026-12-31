@@ -43,7 +43,7 @@ Observed while reading the code (as of the last doc update; `master` @ `66db23b`
 - Dashboard cards advertise durations ("2 min", "1 min", "30 sec") that differ from real timers (DSST 60 s, Typing 60 s, Tongue Twister 30 s, SLS 20 s, Stroop 30 s, Trail ≤ 60 s, Choice Reaction ~30 s). `game-details.tsx` is a static template (hardcoded description/requirements, route `/(tabs)/game-details` is hidden and effectively unused).
 - Strings hardcoded to "9 games": `session-results.tsx` ("All 9 Games Complete!") and the dashboard Full Session blurb. The results header says "All 9 Games Complete" even if games were skipped.
 - Tongue Twister: the per-phrase clarity/articulation/speed scores are computed and thrown away; also each phrase triggers a `/health` probe that fails the whole analysis with an alert if the ngrok API is down (the recording is still kept/uploaded, but no metrics for that phrase).
-- Visual Pursuit relies on a live ngrok server for `json_url` (nystagmus scores are computed client-side from `frames.json` *during* the session; if the tunnel changes later, `csvUrl/jsonUrl` stored in Firestore go stale).
+- Visual Pursuit downloads authenticated `json_url` data through the Cloudflare Gaze ingress and computes nystagmus scores client-side from `frames.json` *during* the session. Stored `csvUrl/jsonUrl` require authentication and depend on API artifact retention; they are not permanent public download links. See [GAZE_API.md](GAZE_API.md).
 - Individual-mode Trail Task/other screens show results with `ScoreTrendCard`, which makes Firestore reads on mount (needs network).
 - `profile.tsx` "Go to Settings" param: dashboard passes `expandConfig=<timestamp>` so the config section auto-expands; the verify modal's Confirm button is disabled when ID/serial is missing.
 
@@ -60,7 +60,7 @@ Observed while reading the code (as of the last doc update; `master` @ `66db23b`
 
 ## 5. Process gaps
 
-- No automated tests, no CI, no pre-commit checks. README was the stock Expo template (replaced).
+- Gaze migration now has offline regression tests (`node --test tests/gaze-api.test.cjs`); no broader automated suite, CI, or pre-commit checks. README was the stock Expo template (replaced).
 - Line endings: git warns that LF will become CRLF on Windows for edited files (`core.autocrlf`) — consider a `.gitattributes`.
 - Typo'd Firebase project id `sobreity-test` is real — don't "fix" it in code.
 - Working tree frequently contains uncommitted in-flight changes (at the time of writing: Choice Reaction diagnostic counters, Typing Game ref-backed counters, stale-resume clock reset in `SessionContext`, and pending-job waiting in `session-results`). Check `git status` first.

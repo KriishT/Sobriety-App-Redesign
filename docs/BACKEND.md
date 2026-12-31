@@ -7,11 +7,11 @@
 | Firebase project | `sobreity-test` (sic) | Auth, Firestore, Storage, Cloud Functions |
 | Cloud Functions region | `us-central1` (set explicitly on the scheduled + HTTP functions; the callable uses the default, also us-central1) | see below |
 | AWS S3 (Empatica, read-only) | bucket `empatica-us-east-1-prod-data`, `us-east-1` | watch biomarkers |
-| Gaze/nystagmus API | `https://ubescgazeapi3400.ngrok.pro` (`API_BASE` in `VisualPursuit.tsx`) | analyze eye videos |
+| Gaze/nystagmus API | `https://esc-lab-gaze-api-ingress.chuhuili.workers.dev` (`GAZE_API_BASE` in `lib/gazeApi.ts`) | analyze eye videos |
 | Speech API | `https://tongue-twister-game-api.ngrok.io` (`API_URL` in `TongueTwister.tsx`) | analyze tongue-twister audio |
 | EAS | project id in `app.json` → `extra.eas.projectId` | builds |
 
-The two ngrok APIs are **external servers run by the research team** (not in this repo). They must be up during data collection; URLs are hardcoded and ngrok URLs can change.
+The Gaze API (Cloudflare ingress) and speech API (ngrok) are **external services run by the research team** (not in this repo). They must be available during data collection. Gaze uploads and frame downloads require `X-Gaze-Access-Key`; see [local setup and verification](GAZE_API.md). The speech API is unchanged.
 
 ## Cloud Functions (`functions/`, Node 20, `firebase-functions` v6 v2-API, `firebase-admin` 13)
 

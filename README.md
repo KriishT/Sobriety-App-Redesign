@@ -39,6 +39,7 @@ Start with **[CLAUDE.md](CLAUDE.md)** (also a good human overview), then:
 - [docs/GAMES.md](docs/GAMES.md) — each test's rules, metrics, and scoring
 - [docs/DATA_MODEL.md](docs/DATA_MODEL.md) — Firestore / Storage / S3 shapes and status machines
 - [docs/BACKEND.md](docs/BACKEND.md) — Cloud Functions, external APIs, scripts, build & deploy
+- [docs/GAZE_API.md](docs/GAZE_API.md) — local Gaze access key, offline checks, and four-round Firebase verification
 - [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md) — security findings, gotchas, dead code
 
 > Do not run `npm run reset-project` — it's Expo boilerplate that relocates `app/`.
